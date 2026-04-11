@@ -43,11 +43,10 @@ public class PlayerEnemyDetector : MonoBehaviour
     [SerializeField] private bool drawOnlyWhenSelected = true;
     [SerializeField] private bool drawBroadPhaseSphere = false;
     [SerializeField] private Color zoneGizmoColor = new Color(0.35f, 1f, 0.35f, 1f);
-    [SerializeField] private Color broadPhaseGizmoColor = new Color(0.2f, 0.8f, 1f, 1f);
+    [SerializeField] private Color broadPhaseGizmoColor = new Color(1f, 0.2f, 0.2f, 1f);
 
     private Transform zoneTransform;
     private SphereCollider zoneCollider;
-    private Rigidbody zoneBody;
     private EnemyDetectorTriggerProxy triggerProxy;
 
     private readonly HashSet<EnemyDetectable> broadPhaseCandidates = new HashSet<EnemyDetectable>();
@@ -65,9 +64,7 @@ public class PlayerEnemyDetector : MonoBehaviour
         get
         {
             if (zoneTransform != null)
-            {
                 return zoneTransform.position;
-            }
 
             return transform.TransformPoint(zoneLocalPosition);
         }
@@ -87,6 +84,9 @@ public class PlayerEnemyDetector : MonoBehaviour
 
     private void Reset()
     {
+        if (!CanManageZoneObject())
+            return;
+
         EnsureZoneExists();
         ApplyZoneSettings();
     }
@@ -115,17 +115,19 @@ public class PlayerEnemyDetector : MonoBehaviour
         maxExpectedEnemyExtraHeight = Mathf.Max(0f, maxExpectedEnemyExtraHeight);
         broadPhasePadding = Mathf.Max(0f, broadPhasePadding);
 
-        if (!Application.isPlaying)
-        {
-            EnsureZoneExists();
-        }
+        if (!CanManageZoneObject())
+            return;
 
+        EnsureZoneExists();
         ApplyZoneSettings();
     }
 
     [ContextMenu("Rebuild Hidden Enemy Zone")]
     private void RebuildHiddenEnemyZone()
     {
+        if (!CanManageZoneObject())
+            return;
+
         EnsureZoneExists();
         ApplyZoneSettings();
         RefreshDetections();
@@ -135,9 +137,7 @@ public class PlayerEnemyDetector : MonoBehaviour
     {
         EnemyDetectable enemy = GetEnemyFromCollider(other);
         if (enemy == null)
-        {
             return;
-        }
 
         overlapCounts.TryGetValue(enemy, out int count);
         overlapCounts[enemy] = count + 1;
@@ -150,14 +150,10 @@ public class PlayerEnemyDetector : MonoBehaviour
     {
         EnemyDetectable enemy = GetEnemyFromCollider(other);
         if (enemy == null)
-        {
             return;
-        }
 
         if (!overlapCounts.TryGetValue(enemy, out int count))
-        {
             return;
-        }
 
         count--;
 
@@ -167,9 +163,7 @@ public class PlayerEnemyDetector : MonoBehaviour
             broadPhaseCandidates.Remove(enemy);
 
             if (detectedEnemies.Remove(enemy))
-            {
                 EnemyExitedDetection?.Invoke(enemy);
-            }
         }
         else
         {
@@ -191,9 +185,7 @@ public class PlayerEnemyDetector : MonoBehaviour
         foreach (EnemyDetectable enemy in detectedEnemies)
         {
             if (enemy == null)
-            {
                 continue;
-            }
 
             float sqrDistance = (enemy.GetDetectionPosition() - center).sqrMagnitude;
             if (sqrDistance < bestSqrDistance)
@@ -206,8 +198,20 @@ public class PlayerEnemyDetector : MonoBehaviour
         return closest;
     }
 
+    private bool CanManageZoneObject()
+    {
+#if UNITY_EDITOR
+        if (PrefabUtility.IsPartOfPrefabAsset(gameObject))
+            return false;
+#endif
+        return gameObject.scene.IsValid();
+    }
+
     private void EnsureZoneExists()
     {
+        if (!CanManageZoneObject())
+            return;
+
         if (zoneTransform == null)
         {
             Transform existing = transform.Find(zoneChildName);
@@ -220,12 +224,14 @@ public class PlayerEnemyDetector : MonoBehaviour
             {
                 GameObject zoneObject = new GameObject(zoneChildName);
                 zoneTransform = zoneObject.transform;
-                zoneTransform.SetParent(transform, false);
             }
         }
 
         zoneTransform.name = zoneChildName;
-        zoneTransform.SetParent(transform, false);
+
+        if (zoneTransform.parent != transform)
+            zoneTransform.SetParent(transform, false);
+
         zoneTransform.localRotation = Quaternion.identity;
         zoneTransform.localScale = Vector3.one;
 
@@ -233,48 +239,39 @@ public class PlayerEnemyDetector : MonoBehaviour
 
         zoneCollider = zoneTransform.GetComponent<SphereCollider>();
         if (zoneCollider == null)
-        {
             zoneCollider = zoneTransform.gameObject.AddComponent<SphereCollider>();
-        }
 
         Collider[] allColliders = zoneTransform.GetComponents<Collider>();
         for (int i = 0; i < allColliders.Length; i++)
         {
             if (allColliders[i] != zoneCollider)
-            {
                 SafeDestroy(allColliders[i]);
-            }
         }
+
+        // Important:
+        // The zone must NOT have its own Rigidbody.
+        // The Player root already has one, and the child trigger works as part of it.
+        Rigidbody childBody = zoneTransform.GetComponent<Rigidbody>();
+        if (childBody != null)
+            SafeDestroy(childBody);
 
         zoneCollider.isTrigger = true;
         zoneCollider.center = Vector3.zero;
-
-        zoneBody = zoneTransform.GetComponent<Rigidbody>();
-        if (zoneBody == null)
-        {
-            zoneBody = zoneTransform.gameObject.AddComponent<Rigidbody>();
-        }
-
-        zoneBody.isKinematic = true;
-        zoneBody.useGravity = false;
-        zoneBody.collisionDetectionMode = CollisionDetectionMode.ContinuousSpeculative;
-        zoneBody.interpolation = RigidbodyInterpolation.Interpolate;
+        zoneCollider.radius = BroadPhaseRadius;
 
         triggerProxy = zoneTransform.GetComponent<EnemyDetectorTriggerProxy>();
         if (triggerProxy == null)
-        {
             triggerProxy = zoneTransform.gameObject.AddComponent<EnemyDetectorTriggerProxy>();
-        }
 
         triggerProxy.Initialize(this);
+
+        zoneTransform.gameObject.layer = gameObject.layer;
     }
 
     private void ApplyZoneSettings()
     {
         if (zoneTransform == null)
-        {
             return;
-        }
 
         zoneTransform.localPosition = zoneLocalPosition;
         zoneTransform.localRotation = Quaternion.identity;
@@ -330,9 +327,7 @@ public class PlayerEnemyDetector : MonoBehaviour
     private bool PassesFinalFilters(EnemyDetectable enemy)
     {
         if (enemy == null || !enemy.IsDetectableNow)
-        {
             return false;
-        }
 
         Vector3 center = ZoneCenterWorld;
         Vector3 target = enemy.GetDetectionPosition();
@@ -340,15 +335,11 @@ public class PlayerEnemyDetector : MonoBehaviour
 
         Vector2 flatDelta = new Vector2(delta.x, delta.z);
         if (flatDelta.sqrMagnitude > horizontalRadius * horizontalRadius)
-        {
             return false;
-        }
 
         float allowedHeight = maxHeightDifference + enemy.ExtraHeightAllowance;
         if (Mathf.Abs(delta.y) > allowedHeight)
-        {
             return false;
-        }
 
         if (useAngleCheck)
         {
@@ -363,9 +354,7 @@ public class PlayerEnemyDetector : MonoBehaviour
             {
                 float angle = Vector3.Angle(flatForward.normalized, flatToTarget.normalized);
                 if (angle > maxHorizontalAngle * 0.5f)
-                {
                     return false;
-                }
             }
         }
 
@@ -375,26 +364,18 @@ public class PlayerEnemyDetector : MonoBehaviour
     private EnemyDetectable GetEnemyFromCollider(Collider other)
     {
         if (other == null)
-        {
             return null;
-        }
 
         EnemyDetectable enemy = other.GetComponentInParent<EnemyDetectable>();
         if (enemy == null)
-        {
             return null;
-        }
 
         if (enemy.transform == transform || enemy.transform.IsChildOf(transform))
-        {
             return null;
-        }
 
         bool allowedLayer = (candidateLayers.value & (1 << enemy.gameObject.layer)) != 0;
         if (!allowedLayer)
-        {
             return null;
-        }
 
         return enemy;
     }
@@ -405,9 +386,7 @@ public class PlayerEnemyDetector : MonoBehaviour
         overlapCounts.Remove(enemy);
 
         if (detectedEnemies.Remove(enemy))
-        {
             EnemyExitedDetection?.Invoke(enemy);
-        }
     }
 
     private void ClearAllDetections()
@@ -415,9 +394,7 @@ public class PlayerEnemyDetector : MonoBehaviour
         tempBuffer.Clear();
 
         foreach (EnemyDetectable enemy in detectedEnemies)
-        {
             tempBuffer.Add(enemy);
-        }
 
         detectedEnemies.Clear();
         broadPhaseCandidates.Clear();
@@ -426,9 +403,7 @@ public class PlayerEnemyDetector : MonoBehaviour
         for (int i = 0; i < tempBuffer.Count; i++)
         {
             if (tempBuffer[i] != null)
-            {
                 EnemyExitedDetection?.Invoke(tempBuffer[i]);
-            }
         }
 
         tempBuffer.Clear();
@@ -438,41 +413,29 @@ public class PlayerEnemyDetector : MonoBehaviour
     {
         MeshRenderer meshRenderer = target.GetComponent<MeshRenderer>();
         if (meshRenderer != null)
-        {
             SafeDestroy(meshRenderer);
-        }
 
         MeshFilter meshFilter = target.GetComponent<MeshFilter>();
         if (meshFilter != null)
-        {
             SafeDestroy(meshFilter);
-        }
     }
 
     private static void SafeDestroy(UnityEngine.Object obj)
     {
         if (obj == null)
-        {
             return;
-        }
 
         if (Application.isPlaying)
-        {
             Destroy(obj);
-        }
         else
-        {
             DestroyImmediate(obj);
-        }
     }
 
 #if UNITY_EDITOR
     private void OnDrawGizmos()
     {
         if (!drawZoneGizmo || drawOnlyWhenSelected)
-        {
             return;
-        }
 
         DrawDebugGizmos();
     }
@@ -480,9 +443,7 @@ public class PlayerEnemyDetector : MonoBehaviour
     private void OnDrawGizmosSelected()
     {
         if (!drawZoneGizmo || !drawOnlyWhenSelected)
-        {
             return;
-        }
 
         DrawDebugGizmos();
     }
